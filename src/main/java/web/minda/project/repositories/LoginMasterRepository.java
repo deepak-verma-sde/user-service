@@ -21,7 +21,6 @@ public interface LoginMasterRepository extends CrudRepository<LoginMaster, Long>
 	
 	public boolean existsByEmail(@Param("email") String email);
 	
-	
 	@Query("select l_m from LoginMaster l_m where l_m.email = :email ")
 	public LoginMaster findByEmail(@PathVariable("email") String email);
 

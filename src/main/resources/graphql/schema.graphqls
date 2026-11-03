@@ -1,0 +1,14 @@
+type Query{
+allPerson: [LoginMaster!]!
+getPerson(loginId: Int): LoginMaster 
+}
+
+type LoginMaster{
+
+	loginId: ID!
+	title: String
+	firstName: String
+	lastName: String
+	email: String
+	contact: String
+}
