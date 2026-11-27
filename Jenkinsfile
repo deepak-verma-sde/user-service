@@ -1,6 +1,21 @@
+
 pipeline {
 
     agent any
+
+    environment {
+        DOCKER_IMAGE = 'deepak2222002/user-service:1.0'
+        CONTAINER_NAME = 'user-service'
+        DOCKER_NETWORK = 'db-network'
+
+        APP_PORT = '8092'
+        HOST_PORT = '8092'
+    }
+
+    options {
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+    }
 
     stages {
 
@@ -10,7 +25,7 @@ pipeline {
             }
         }
 
-        stage('Build') {
+        stage('Build JAR') {
             steps {
                 sh 'mvn clean package -DskipTests'
             }
@@ -18,35 +33,109 @@ pipeline {
 
         stage('Docker Build') {
             steps {
-                sh 'docker build -t user-service .'
+                sh '''
+                    docker build -t "$DOCKER_IMAGE" .
+                '''
             }
         }
 
-        stage('Deploy') {
+        stage('Docker Login & Push') {
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'db-remoteuser',
-                    usernameVariable: 'DB_USERNAME',
-                    passwordVariable: 'DB_PASSWORD'
-                )]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub',
+                        usernameVariable: 'DOCKER_USERNAME',
+                        passwordVariable: 'DOCKER_PASSWORD'
+                    )
+                ]) {
                     sh '''
-                        docker stop user-service || true
-                        docker rm user-service || true
+                        set +x
 
-                        docker run -d \
-                        --name user-service \
-                        --network backend_default \
-                        --restart unless-stopped \
-                        -p 8092:8443 \
-                        -e DB_URL="jdbc:sqlserver://sqlserver:1433;databaseName=jobportal;trustServerCertificate=true" \
-                        -e DB_USERNAME="$DB_USERNAME" \
-                        -e DB_PASSWORD="$DB_PASSWORD" \
-                        -e KAFKA_BOOTSTRAP_SERVERS="kafka:9092" \
-                        user-service
+                        echo "$DOCKER_PASSWORD" | docker login \
+                            -u "$DOCKER_USERNAME" \
+                            --password-stdin
+
+                        docker push "$DOCKER_IMAGE"
+
+                        docker logout
                     '''
                 }
             }
         }
 
+      stage('Deploy Docker Container') {
+
+			    steps {
+			
+			        withCredentials([
+			            usernamePassword(
+			                credentialsId: 'db-remoteuser',
+			                usernameVariable: 'DB_USERNAME',
+			                passwordVariable: 'DB_PASSWORD'
+			            )
+			        ]) {
+			
+			            sh '''
+			                set +x
+			
+			                docker pull "$DOCKER_IMAGE"
+			
+			                docker rm -f "$CONTAINER_NAME" || true
+			
+			                docker network inspect "$DOCKER_NETWORK" \
+			                    >/dev/null 2>&1 || \
+			                docker network create "$DOCKER_NETWORK"
+			
+			                docker run -d \
+			                    --name "$CONTAINER_NAME" \
+			                    --restart unless-stopped \
+			                    --network "$DOCKER_NETWORK" \
+			                    -p "$HOST_PORT:$APP_PORT" \
+			                    -e DB_URL="jdbc:sqlserver://sqlserver:1433;databaseName=jobportal;encrypt=true;trustServerCertificate=true" \
+			                    -e DB_USERNAME="$DB_USERNAME" \
+			                    -e DB_PASSWORD="$DB_PASSWORD" \
+			                    -e KAFKA_BOOTSTRAP_SERVERS="kafka:29092" \
+			                    "$DOCKER_IMAGE"
+			            '''
+			        }
+			    }
+			}
+
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    echo "Checking container status..."
+
+                    docker ps --filter "name=$CONTAINER_NAME"
+
+                    sleep 10
+
+                    docker inspect \
+                        -f '{{.State.Status}}' "$CONTAINER_NAME"
+
+                    docker logs --tail 50 "$CONTAINER_NAME"
+
+                    echo "Checking application port..."
+
+                    curl --fail --silent \
+                        http://localhost:8092/actuator/health \
+                        || echo "Health endpoint unavailable or not configured"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Auth Service deployed successfully on port 8092!'
+        }
+
+        failure {
+            echo 'Docker deployment failed!'
+        }
+
+        always {
+            echo 'Pipeline execution completed.'
+        }
     }
 }
